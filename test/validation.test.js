@@ -224,7 +224,7 @@ test('normalizeBilling fills defaults when billing is absent or empty', () => {
     assert.deepEqual(result.billing, {
       name: 'Ops Test Card',
       email: 'test@example.com',
-      phone: '9999999999',
+  phone: '8123456789',
       address: '',
       pincode: '',
     });
@@ -342,7 +342,7 @@ test('validateRunRequest accepts a minimal valid request and applies config defa
   assert.deepEqual(result.value.billing, {
     name: 'Ops Test Card',
     email: 'test@example.com',
-    phone: '9999999999',
+  phone: '8123456789',
     address: '',
     pincode: '',
   });

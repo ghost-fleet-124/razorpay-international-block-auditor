@@ -42,7 +42,7 @@ const {
   detectRazorpay,
   redactSensitiveText,
 } = require('./capture');
-const { fillCard, submitPayment } = require('./cardFiller');
+const { fillCard, fillPaymentPageForm, submitPayment } = require('./cardFiller');
 const { VIEWPORT: SESSION_VIEWPORT, LOCALE, TIMEZONE } = require('./session');
 
 const OVERLAY_EXCLUDE_RE =
@@ -777,6 +777,13 @@ async function openRazorpay(ctx) {
   let clicked = null;
   let clickResult = null;
   if (page) {
+    // Razorpay Payment Pages require their own amount/email/phone/purpose
+    // fields before the Pay button will create an order and open checkout.
+    try {
+      await fillPaymentPageForm({ getPages: () => openPages(ctx), billing: ctx.billing, log });
+    } catch {
+      /* best-effort; a normal checkout page may have none of these fields */
+    }
     clickResult = await clickByText(page, PAY_PATTERNS, {
       exclude: PAY_EXCLUDE_RE,
       clickTimeoutMs: 3500,

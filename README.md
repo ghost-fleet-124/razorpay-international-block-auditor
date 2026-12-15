@@ -166,7 +166,8 @@ silently.
   form after a successful start and when leaving the New Run view.
 * **Billing (optional)** — name, email, phone, address, pincode. Used for
   Razorpay contact/address fields if shown. Missing email/phone fall back to
-  `test@example.com` / `9999999999`.
+  `test@example.com` / `8123456789` (a normal-looking 10-digit number; Razorpay
+  rejects synthetic repeating numbers such as `9999999999` / `9876543210`).
 * **Run options** — concurrency 1–5 (default 2), optional global proxy, and an
   optional capture window (default 45 s, range 1–180 s).
 
@@ -265,10 +266,21 @@ Razorpay frame. Login walls are re-checked between actions.
 
 ### State 3 — OPEN RAZORPAY
 
+* On a **Razorpay Payment Page** (`pages.razorpay.com`), fill the page's own
+  required amount, email, phone and purpose fields before clicking Pay
+  (`PAYMENT_PAGE_AMOUNT`, default 100; email/phone from billing or the validated
+  fallbacks; `PAYMENT_PAGE_PURPOSE`, default `Audit`). Without these the page
+  does not create the order or open checkout.
+* A Razorpay-hosted Payment Page and its hidden preloaded
+  `api.razorpay.com/v1/checkout/public` iframe are **not** treated as an
+  already-open checkout. Detection requires a visible Razorpay frame with
+  checkout UI (payment options, contact details, card inputs, method tabs) or a
+  visible Razorpay modal/iframe; this prevents skipping the Pay click and
+  failing with "card number input was not found".
 * If not already open, click **Pay / Pay Now / Proceed to Payment / Place Order**
   (fallback Buy Now) on the active page.
 * Wait up to 15 s for any of:
-  * a frame on a `razorpay.com` / `razorpay.in` host,
+  * a visible checkout frame on a `razorpay.com` / `razorpay.in` host,
   * an iframe with src/class/id/name containing `razorpay` (including local
     verification fixtures),
   * a visible modal with a Razorpay class/id and an iframe or controls,
@@ -700,6 +712,8 @@ itself only when run directly (`require.main === module`).
 | `IGNORE_HTTPS_ERRORS` | `false` | Only for controlled self-signed test environments. |
 | `USER_AGENT` | built from Chromium | Override desktop Chrome UA if required. |
 | `MAX_URLS` | `2000` | Per-run target cap. |
+| `PAYMENT_PAGE_AMOUNT` | `100` | Amount filled into a Razorpay Payment Page's required amount field before its Pay button is clicked (clamped to the field's min/max). Fixed-amount pages are left untouched. |
+| `PAYMENT_PAGE_PURPOSE` | `Audit` | Purpose text filled into a Payment Page's required purpose field when it is empty. |
 | `SITE_TIMEOUT_MS` | auto (sum of stage timeouts + 15 s; 130 s with defaults) | Hard per-site watchdog. Closes the site context for unresponsive renderers. Override 5–600 s. |
 | `APP_USERNAME` | `operator` | Basic-auth username for container/Railway deployments. |
 | `APP_PASSWORD` | unset | Basic-auth password. If unset on Railway or in the Docker image, a random password is generated and printed once in the startup log. |
@@ -806,14 +820,15 @@ npm run test:hardening   # real-browser card masking, busy-loop watchdog + early
 npm run test:deploy      # Basic auth, public healthcheck, Railway host/volume defaults
 ```
 
-Current suite: **150 tests, all passing** — 110 unit tests, 13 fixture
+Current suite: **151 tests, all passing** — 110 unit tests, 13 fixture
 behaviour tests, 8 static UI/contract tests, 6 real-browser E2E tests
 (including a full 12-target audit, a seven-sub-label Bucket B run, a
-contact-fallback run and an operator-UI flow), 6 browser-hardening tests
+contact-fallback run and an operator-UI flow), 7 browser-hardening tests
 (inline/bracket/shadow-DOM card masking with page-reported computed styles,
 DOM redaction, the busy-loop watchdog, and early terminal classification from a
 Razorpay `payments/create/ajax` international-block and risk-decline responses,
-each stored and displayed as the exact gateway JSON) and 7 deployment tests (Basic-auth
+each stored and displayed as the exact gateway JSON; plus a hidden-preloader
+Payment Page with pre-checkout field filling) and 7 deployment tests (Basic-auth
 resolution and enforcement, public minimal healthcheck, Railway bind/volume
 defaults, generated-password fallback, and an authenticated browser run with
 screenshot loading).
@@ -899,6 +914,11 @@ or the internet and never stores card values on disk.
   evidence; classification uses the full block. Structured Razorpay
   `payments/create/ajax` errors are the exception: they are stored as the exact
   gateway JSON body and the UI displays the exact description/reason.
+* Payment Pages with additional required custom fields beyond
+  amount/email/phone/purpose (for example a mandatory order note or custom
+  dropdown) are not filled automatically; the page's Pay button will not open
+  checkout until those fields are supplied. Inspect the screenshot/session log
+  for `click_pay_entry` and prefill actions, or use a page without such fields.
 
 ---
 

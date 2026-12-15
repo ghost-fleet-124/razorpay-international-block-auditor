@@ -23,7 +23,10 @@ const MIN_CAPTURE_TIMEOUT_MS = 1000;
 const MAX_CAPTURE_TIMEOUT_MS = 180000;
 
 const DEFAULT_EMAIL = 'test@example.com';
-const DEFAULT_PHONE = '9999999999';
+// Real Razorpay checkout rejects obviously synthetic repeating/sequential
+// numbers such as 9999999999 / 9876543210 as "Please enter a valid mobile
+// number". Use a normal-looking 10-digit Indian mobile for the fallback.
+const DEFAULT_PHONE = '8123456789';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PINCODE_RE = /^[A-Za-z0-9 -]{3,12}$/;

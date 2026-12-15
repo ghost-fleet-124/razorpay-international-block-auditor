@@ -22,6 +22,7 @@ const { sleep, normalizeText, clickAcrossRoots } = require('./dom');
 const {
   CARD_FIELD_SELECTORS,
   CONTACT_FIELD_SELECTORS,
+  PAYMENT_PAGE_FIELD_SELECTORS,
   CARD_TAB_PATTERNS,
   CARD_TAB_EXCLUDE_RE,
   CONTINUE_PATTERNS,
@@ -87,7 +88,18 @@ function rankFrames(pages) {
       }
       const razorpay = isRazorpayFrameUrl(url);
       let score = 4;
-      if (razorpay) score = /checkout|payment|mock-razorpay/i.test(url) ? 0 : 1;
+      if (razorpay) {
+        // The Payment Page document itself is Razorpay-hosted but is not the
+        // checkout surface; rank the actual checkout iframe ahead of it.
+        let host = '';
+        try {
+          host = new URL(url).hostname;
+        } catch {
+          host = '';
+        }
+        const isPaymentPageMain = isMain && /(^|\.)pages\.razorpay\.com$/i.test(host);
+        score = isPaymentPageMain ? 1 : /checkout|payment|mock-razorpay/i.test(url) ? 0 : 1;
+      }
       else if (!isMain) score = 2;
       else score = 3;
       result.push({ frame, page, url, isMain, razorpay, score });
@@ -579,6 +591,144 @@ async function fillContactFields({ getPages, billing, log }) {
   return results;
 }
 
+function paymentPagePrefillValues(billing) {
+  const rawAmount = Number(process.env.PAYMENT_PAGE_AMOUNT);
+  const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : 100;
+  const rawPurpose = process.env.PAYMENT_PAGE_PURPOSE === undefined ? '' : String(process.env.PAYMENT_PAGE_PURPOSE).trim();
+  return {
+    amount,
+    email: billing && billing.email ? billing.email : 'test@example.com',
+    phone: billing && billing.phone ? billing.phone : '8123456789',
+    purpose: rawPurpose || 'Audit',
+  };
+}
+
+/**
+ * Fill Razorpay Payment Page's own pre-checkout form (amount, email, phone,
+ * purpose). Without these fields the page will not create the order or open
+ * the hosted checkout when its Pay button is clicked. This runs only on
+ * Payment Pages (or pages carrying the amount/purpose fields) and never
+ * touches card inputs or the checkout iframe's contact gate.
+ */
+async function fillPaymentPageForm({ getPages, billing, log }) {
+  const values = paymentPagePrefillValues(billing);
+  const filled = [];
+  for (const page of getPages() || []) {
+    if (!page || page.isClosed()) continue;
+    let frame;
+    try {
+      frame = page.mainFrame();
+    } catch {
+      continue;
+    }
+    let isPaymentPage = false;
+    try {
+      isPaymentPage = /(^|\.)pages\.razorpay\.com$/i.test(new URL(frame.url()).hostname);
+    } catch {
+      isPaymentPage = false;
+    }
+    if (!isPaymentPage) {
+      try {
+        isPaymentPage = await frame.evaluate(() => {
+          const visible = (el) => {
+            if (!el || !el.isConnected) return false;
+            const rect = el.getBoundingClientRect();
+            const style = window.getComputedStyle(el);
+            return (
+              rect.width > 0 &&
+              rect.height > 0 &&
+              style.display !== 'none' &&
+              style.visibility !== 'hidden' &&
+              Number(style.opacity) !== 0
+            );
+          };
+          const fields = Array.from(
+            document.querySelectorAll(
+              'input[placeholder*="amount" i], input[aria-label*="amount" i], input[name*="amount" i], input[name="purpose" i], input[placeholder*="purpose" i]'
+            )
+          );
+          return fields.some(visible);
+        });
+      } catch {
+        isPaymentPage = false;
+      }
+    }
+    if (!isPaymentPage) continue;
+
+    for (const [field, value] of [
+      ['amount', values.amount],
+      ['email', values.email],
+      ['phone', values.phone],
+      ['purpose', values.purpose],
+    ]) {
+      if (value === undefined || value === null || value === '') continue;
+      for (const selector of PAYMENT_PAGE_FIELD_SELECTORS[field] || []) {
+        let locator;
+        let count = 0;
+        try {
+          locator = frame.locator(selector);
+          count = await locator.count();
+        } catch {
+          continue;
+        }
+        let done = false;
+        for (let i = 0; i < Math.min(count, 5); i += 1) {
+          const candidate = locator.nth(i);
+          try {
+            if (!(await candidate.isVisible())) continue;
+            if (!(await candidate.isEnabled())) continue;
+            const meta = await candidate.evaluate((el) => ({
+              tag: el.tagName,
+              type: (el.getAttribute('type') || 'text').toLowerCase(),
+              name: el.getAttribute('name') || '',
+              value: el.value || '',
+              min: Number(el.getAttribute('min')),
+              max: Number(el.getAttribute('max')),
+            }));
+            if (!meta || meta.tag !== 'INPUT') continue;
+            if (['hidden', 'checkbox', 'radio', 'submit', 'button', 'file'].includes(meta.type)) continue;
+            if (meta.type === 'email' && field !== 'email') continue;
+            if (meta.value && meta.value.trim() !== '' && !(field === 'amount' && Number(meta.value) === 0)) {
+              done = true;
+              break;
+            }
+            let fillValue = value;
+            if (field === 'amount') {
+              let amount = Number(value);
+              if (Number.isFinite(meta.min) && meta.min > 0 && amount < meta.min) amount = meta.min;
+              if (Number.isFinite(meta.max) && meta.max > 0 && amount > meta.max) amount = meta.max;
+              fillValue = String(Math.max(1, amount));
+            }
+            await candidate.fill(String(fillValue), { timeout: 4000 });
+            const after = await candidate.inputValue({ timeout: 1500 }).catch(() => '');
+            if (after && String(after).trim() !== '') {
+              filled.push(field);
+              log.actions.push({
+                at: new Date().toISOString(),
+                action: 'prefill_payment_page',
+                field,
+                selector,
+                filled: true,
+              });
+            }
+            done = true;
+            break;
+          } catch {
+            continue;
+          }
+        }
+        if (done) break;
+      }
+    }
+    if (filled.length) {
+      await sleep(200);
+      return { paymentPage: true, filled };
+    }
+    return { paymentPage: true, filled };
+  }
+  return { paymentPage: false, filled };
+}
+
 /**
  * Uncheck every save-card checkbox/toggle. Any still-checked control is an
  * error: submitting with card storage enabled would violate the operator's
@@ -878,6 +1028,7 @@ async function submitPayment({ getPages, preferredFrameUrl, preferredFrameIsMain
 module.exports = {
   fillCard,
   submitPayment,
+  fillPaymentPageForm,
   fillContactFields,
   uncheckSaveCardControls,
   rankFrames,

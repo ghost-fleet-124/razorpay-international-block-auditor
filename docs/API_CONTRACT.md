@@ -84,7 +84,7 @@ Starts a run and returns immediately. Request body:
   "billing": {
     "name": "Ops Test Card",
     "email": "test@example.com",
-    "phone": "9999999999",
+    "phone": "8123456789",
     "address": "1 Test Street",
     "pincode": "400001"
   },
@@ -113,7 +113,8 @@ Starts a run and returns immediately. Request body:
 * `card.cvv`: 3 or 4 digits.
 * `card.name`: required, 2-100 characters.
 * `billing`: optional. Missing email/phone fall back to `test@example.com` and
-  `9999999999` when Razorpay asks for contact details.
+`8123456789` when Razorpay asks for contact details (Razorpay rejects synthetic
+repeating numbers such as `9999999999`).
 * `options.concurrency`: integer 1-5, default from `CONCURRENCY` (2).
 * `options.proxy`: optional global proxy applied when a target has no per-site
   proxy. Supported schemes: http, https, socks4, socks5. Credentials are never persisted.

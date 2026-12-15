@@ -152,7 +152,7 @@ runtime so the pieces can be built and tested independently. CommonJS, Node
   2-100 chars trimmed; CVV 3-4 digits.
 * `normalizeBilling(raw, cardName)` — returns `{ ok, billing: { name, email,
   phone, address, pincode }, errors }`. Defaults: name = cardName, email =
-  `test@example.com`, phone = `9999999999`, address = `''`, pincode = `''`.
+  `test@example.com`, phone = `8123456789`, address = `''`, pincode = `''`.
   Email basic validation; phone normalized to 10 digits (accepts +91/0 prefix;
   provided invalid phone is an error); address <= 300 chars; pincode 3-12
   alphanumeric/hyphen/space.

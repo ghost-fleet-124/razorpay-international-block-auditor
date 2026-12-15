@@ -103,6 +103,56 @@ function pageHtml(variant) {
       '<script>setTimeout(function () { while (true) {} }, 300);</script></body></html>'
     );
   }
+  if (variant === 'payment-page') {
+    const html = `<!doctype html>
+<html><head><meta charset="utf-8"><title>Payment Page</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 24px; }
+  .razorpay-container { border: 1px solid #999; padding: 16px; width: 420px; margin-top: 16px; }
+  input { display: block; margin: 6px 0 10px; padding: 6px; font-size: 14px; }
+  button { padding: 8px 14px; font-size: 14px; }
+</style></head>
+<body>
+  <h1>Payment Page</h1>
+  <input type="number" name="amount" placeholder="Enter Amount" aria-label="Enter your Amount">
+  <input type="text" name="email" placeholder="Email" aria-label="Enter your Email">
+  <input type="tel" placeholder="Phone" aria-label="Enter your Phone">
+  <input type="text" name="purpose" placeholder="Purpose" aria-label="Enter your Purpose">
+  <button type="button" id="page-pay-btn">Pay Now</button>
+  <p id="prefill-error" hidden>Please fill all required fields</p>
+  <div class="razorpay-container" id="razorpay-checkout" hidden>
+    <h2>Pay with card</h2>
+    ${inputsMarkup('inline')}
+    <button type="button" id="pay-btn">Continue</button>
+    <div id="otp-box" hidden>
+      <p>Enter OTP sent to your mobile number</p>
+      <input name="otp" autocomplete="one-time-code" placeholder="Enter OTP">
+      <button type="button">Verify</button>
+    </div>
+  </div>
+  <iframe src="/mock-razorpay/v1/checkout/public" style="display:none" title="preloaded checkout"></iframe>
+  <script>
+    document.getElementById('page-pay-btn').addEventListener('click', function () {
+      var amount = (document.querySelector('input[placeholder*="amount" i]') || {}).value || '';
+      var email = (document.querySelector('input[name="email"]') || {}).value || '';
+      var phone = (document.querySelector('input[type="tel"]') || {}).value || '';
+      var purpose = (document.querySelector('input[name="purpose"]') || {}).value || '';
+      if (!amount.trim() || !email.trim() || !phone.trim() || !purpose.trim()) {
+        document.getElementById('prefill-error').hidden = false;
+        return;
+      }
+      document.getElementById('prefill-error').hidden = true;
+      document.getElementById('razorpay-checkout').hidden = false;
+      document.getElementById('page-pay-btn').hidden = true;
+    });
+    document.getElementById('pay-btn').addEventListener('click', function () {
+      setTimeout(function () { document.getElementById('otp-box').hidden = false; }, 100);
+    });
+  </script>
+  ${REPORT_SCRIPT}
+</body></html>`;
+    return html;
+  }
   const inputs = inputsMarkup(variant);
   const isGateway = variant === 'gateway';
   const isRisk = variant === 'risk';
@@ -209,7 +259,9 @@ test.before(async () => {
             ? 'gateway'
             : req.url.includes('/risk')
               ? 'risk'
-            : 'inline';
+              : req.url.includes('/payment-page')
+                ? 'payment-page'
+                : 'inline';
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(pageHtml(variant));
   });
@@ -369,6 +421,31 @@ test('Razorpay create/ajax risk decline is stored as the exact JSON reason, not 
   assert.equal(log.gatewaySignal.source, 'internal');
   assert.equal(log.classification.rawResponse, outcome.rawResponse);
   assert.equal(log.classification.bucket, 'B');
+});
+
+test('Payment Page: hidden preloaded checkout is not treated as open and required pre-checkout fields are filled before Pay', { timeout: 45000 }, async () => {
+  const { dir, outcome } = await runVariant('payment-page');
+  assert.equal(outcome.bucket, 'ERROR');
+  assert.equal(outcome.subLabel, 'OTP_REQUIRED');
+  assert.ok(outcome.logPath, 'session log should be written');
+  const log = JSON.parse(await fsp.readFile(path.join(dir, 'artifacts', outcome.logPath), 'utf8'));
+  const prefillFills = log.actions.filter((action) => action.action === 'prefill_payment_page' && action.filled === true);
+  assert.deepEqual(
+    prefillFills.map((action) => action.field).sort(),
+    ['amount', 'email', 'phone', 'purpose'],
+    'Payment Page amount/email/phone/purpose must be filled before clicking Pay'
+  );
+  assert.ok(
+    log.actions.some((action) => action.action === 'click_pay_entry'),
+    'the Payment Page Pay button must be clicked rather than treating the hidden preloaded iframe as an open checkout'
+  );
+  assert.equal(
+    log.actions.some((action) => action.action === 'card_form_not_found'),
+    false,
+    'card form must be found after the checkout opens'
+  );
+  assert.equal(log.cardFields.length, 4, 'the mock card form fills number, expiry, CVV and name');
+  assert.ok(log.cardFields.every((field) => field.verified === true));
 });
 
 test('busy-loop renderer is bounded by the per-site watchdog and recorded as ERROR/TIMEOUT', { timeout: 45000 }, async () => {

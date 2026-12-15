@@ -571,6 +571,74 @@ function addUrlCandidates(getPages, collector) {
 /* Razorpay + OTP detection                                                  */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * A Razorpay-hosted frame is only an open checkout when it is actually a
+ * visible checkout surface. Payment Pages (pages.razorpay.com) are themselves
+ * Razorpay-hosted and preload a hidden `api.razorpay.com/v1/checkout/public`
+ * iframe; treating either as "checkout already open" makes the state machine
+ * skip the Pay click and fail with "card number input was not found".
+ */
+async function razorpayFrameLooksActive(frame, isMain) {
+  try {
+    const handle = await frame.frameElement().catch(() => null);
+    if (handle) {
+      const visible = await handle.isVisible().catch(() => false);
+      if (!visible) return false;
+      const box = await handle.boundingBox().catch(() => null);
+      if (!box || box.width < 40 || box.height < 30) return false;
+    }
+  } catch {
+    return false;
+  }
+  try {
+    const info = await frame.evaluate(() => {
+      const visible = (el) => {
+        if (!el || !el.isConnected) return false;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+        if (typeof el.checkVisibility === 'function') {
+          try {
+            if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+          } catch {
+            /* ignore */
+          }
+        }
+        return true;
+      };
+      const controls = Array.from(
+        document.querySelectorAll('input, button, select, textarea, [role="button"], [role="tab"]')
+      ).filter(visible);
+      const text = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim();
+      const cardInputs = controls.filter((el) => {
+        if (el.tagName !== 'INPUT') return false;
+        const meta = [
+          el.getAttribute('name'),
+          el.id,
+          el.getAttribute('placeholder'),
+          el.getAttribute('aria-label'),
+          el.getAttribute('autocomplete'),
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return /card|cvv|cvc|security\s*code|cc-(?:number|exp|name|csc)|expiry/i.test(meta);
+      }).length;
+      const hasPaymentUi =
+        /payment\s+options|contact\s+details|saved\s+cards|add\s+a\s+new\s+card|enter\s+card|card\s+number|upi\s+qr|net\s*banking|netbanking/i.test(
+          text
+        );
+      const hasMethodTab =
+        controls.some((el) => /^(?:cards?|upi|wallet|net\s*banking|netbanking|pay\s+later)$/i.test((el.innerText || '').trim())) ||
+        Boolean(document.querySelector('[data-testid="card"], [data-testid*="payment-method" i]'));
+      return { controls: controls.length, cardInputs, hasPaymentUi, hasMethodTab };
+    });
+    return info.cardInputs > 0 || info.hasPaymentUi || info.hasMethodTab;
+  } catch {
+    return false;
+  }
+}
+
 async function detectRazorpay(getPages) {
   const pages = pageList(getPages);
   const result = { detected: false, signal: null, frames: [], scriptLoaded: false, globalRazorpay: false };
@@ -590,6 +658,13 @@ async function detectRazorpay(getPages) {
         url = '';
       }
       if (isRazorpayFrameUrl(url)) {
+        let isMain = false;
+        try {
+          isMain = frame === page.mainFrame();
+        } catch {
+          isMain = false;
+        }
+        if (!(await razorpayFrameLooksActive(frame, isMain))) continue;
         let pageUrl = '';
         try {
           pageUrl = page.url();

@@ -159,6 +159,37 @@ const CONTACT_FIELD_SELECTORS = {
   ],
 };
 
+/**
+ * Razorpay Payment Page pre-checkout form (pages.razorpay.com). These fields
+ * must be filled before the page's Pay button will create an order and open the
+ * hosted checkout; they are not card fields.
+ */
+const PAYMENT_PAGE_FIELD_SELECTORS = {
+  amount: [
+    'input[placeholder*="amount" i]',
+    'input[aria-label*="amount" i]',
+    'input[name*="amount" i]',
+  ],
+  email: [
+    'input[name="email" i]',
+    'input[type="email"]',
+    'input[autocomplete="email"]',
+    'input[placeholder*="email" i]',
+  ],
+  phone: [
+    'input[type="tel"]',
+    'input[name="phone" i]',
+    'input[name="contact" i]',
+    'input[placeholder*="mobile" i]',
+    'input[placeholder*="phone" i]',
+  ],
+  purpose: [
+    'input[name="purpose" i]',
+    'input[placeholder*="purpose" i]',
+    'input[aria-label*="purpose" i]',
+  ],
+};
+
 const OTP_INPUT_SELECTORS = [
   'input[autocomplete="one-time-code"]',
   'input[name*="otp" i]',
@@ -337,6 +368,7 @@ module.exports = {
   isRazorpayFrameUrl,
   CARD_FIELD_SELECTORS,
   CONTACT_FIELD_SELECTORS,
+  PAYMENT_PAGE_FIELD_SELECTORS,
   OTP_INPUT_SELECTORS,
   OTP_PROMPT_RE,
   RESPONSE_CONTAINER_SELECTOR,
