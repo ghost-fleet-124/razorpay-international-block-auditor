@@ -54,6 +54,10 @@ class SessionManager {
       const browser = await chromium.launch({
         headless: this.config.headless,
         timeout: 60000,
+        // Playwright's default (false) already passes --no-sandbox, which is
+        // required for root-run containers such as Railway/Docker. State it
+        // explicitly so a future default change cannot break container boots.
+        chromiumSandbox: false,
         args: [
           '--disable-blink-features=AutomationControlled',
           '--disable-dev-shm-usage',

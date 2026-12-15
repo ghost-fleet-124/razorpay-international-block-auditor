@@ -24,9 +24,28 @@ runtime so the pieces can be built and tested independently. CommonJS, Node
   }
   ```
   Relative `DB_PATH`/`ARTIFACTS_DIR` resolve against projectRoot. Defaults match
-  `.env`. Numeric values are clamped to sane ranges; `USER_AGENT` defaults to
+  `.env` locally. When any `RAILWAY_*` variable is present, defaults become
+  `host=0.0.0.0`, `dbPath=<RAILWAY_VOLUME_MOUNT_PATH or /data>/audit.sqlite3`,
+  `artifactsDir=<root>/artifacts`; explicit env values always win. Numeric
+  values are clamped to sane ranges; `USER_AGENT` defaults to
   `null` (session.js derives from Chromium); `PROXY_URL` is read by validation
   only, not returned as a secret.
+
+## src/auth.js
+
+* `isRailwayEnv(env)` — true when any `RAILWAY_*` variable is present.
+* `resolveAuth(env = process.env)` — returns
+  `{ enabled, username, password, generated, reason }`:
+  `APP_PASSWORD` → explicit Basic auth; otherwise `RAILWAY_*` or
+  `REQUIRE_AUTH=true` → generated password; `ALLOW_PUBLIC_ACCESS=true` →
+  disabled; otherwise local open mode. `APP_USERNAME` defaults to `operator`.
+* `checkBasicAuth(header, auth)` — constant-time Basic credential check
+  (SHA-256 + `timingSafeEqual`); colons in passwords are supported.
+* `authMiddleware(auth)` — Express middleware; exempts `GET /api/health`,
+  returns JSON 401 for `/api/*` and a `WWW-Authenticate` 401 for UI/static.
+* `server.js` installs the middleware before `express.json()`, keeps the health
+  payload minimal when auth is enabled, and logs a generated password once at
+  direct startup. `startServer()` returns `auth` alongside the server.
 
 ## src/proxy.js
 

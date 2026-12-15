@@ -17,6 +17,7 @@
     "test:e2e": "node --test test/e2e.test.js",
     "test:ui": "node --test test/ui.test.js",
     "test:hardening": "node --test test/browser-hardening.test.js",
+    "test:deploy": "node --test test/deploy.test.js",
     "install:browser": "playwright install chromium"
   },
   "dependencies": {

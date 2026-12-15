@@ -1,15 +1,37 @@
 # API and UI Contract
 
-The Express server binds to `HOST:PORT` (default `127.0.0.1:3000`) and serves the
-single-page UI from `public/index.html`. All API responses are JSON unless noted.
-Errors use `{ "error": "human-readable message", "details": [...] }` with an
-appropriate 4xx/5xx status.
+The Express server binds to `HOST:PORT` (local default `127.0.0.1:3000`; Railway
+default `0.0.0.0` with Railway's `PORT`) and serves the single-page UI from
+`public/index.html`. All API responses are JSON unless noted. Errors use
+`{ "error": "human-readable message", "details": [...] }` with an appropriate
+4xx/5xx status.
 
-`src/server.js` exports `createApp()`, `startServer({ port, host } = {})`
-(resolves to `{ server, port, url }`), and `stopServer(server)` for tests and
-embedding. When run directly (`require.main === module`) it calls `startServer()`
-and handles SIGINT/SIGTERM gracefully. `src/worker.js` exports
-`RunManager` and a shared singleton `runManager`.
+## Deployment authentication
+
+Local `npm start` (no `APP_PASSWORD`, no Railway/container guard) is open.
+Container/Railway deployments use **HTTP Basic auth** on every route except
+`GET /api/health`:
+
+* `APP_PASSWORD` set → credentials are `APP_USERNAME` (default `operator`) and
+  `APP_PASSWORD`.
+* Otherwise, when any `RAILWAY_*` variable or `REQUIRE_AUTH=true` is present, a
+  random password is generated at boot and printed once in the startup log.
+* `ALLOW_PUBLIC_ACCESS=true` explicitly disables auth (use only behind an
+  authenticated proxy).
+
+Unauthenticated requests receive `401` with
+`WWW-Authenticate: Basic realm="Razorpay International-Block Auditor", charset="UTF-8"`.
+API requests get `{ "error": "Authentication required." }`; UI/static requests get
+a plain-text 401 so the browser prompts natively. Authentication is checked
+before JSON body parsing. `GET /api/health` is always public for platform
+healthchecks and is redacted when auth is enabled.
+
+`src/server.js` exports `createApp()`, `startServer({ port, host, config, manager,
+auth } = {})` (resolves to `{ server, app, manager, port, url, config, auth }`),
+and `stopServer(server)` for tests and embedding. When run directly
+(`require.main === module`) it calls `startServer()` and handles SIGINT/SIGTERM
+gracefully. `src/worker.js` exports `RunManager` and a shared singleton
+`runManager`.
 
 Card data is accepted only in the `POST /api/runs` request body and is held in
 worker memory for the duration of that run. It is never written to SQLite,
@@ -111,19 +133,29 @@ Success: `202 Accepted`
 
 ## `GET /api/health`
 
+Public (no auth required). Local/open mode returns the full object:
+
 ```json
 {
   "ok": true,
   "service": "razorpay-international-block-auditor",
   "time": "2026-12-15T14:20:00.000Z",
+  "version": "1.0.0",
   "browser": { "executablePath": "...", "available": true },
-  "activeRuns": 0
+  "activeRuns": 0,
+  "activeRunIds": []
 }
 ```
 
-## `GET /api/runs?limit=50`
+When auth is enabled, `browser.executablePath` and `activeRunIds` are omitted:
+only `ok`, `service`, `time`, `version`, `browser.available` and `activeRuns`
+are returned. Platform healthchecks should treat HTTP 200 (or `ok === true`) as
+healthy; browser availability is informational.
 
-Returns `{ "runs": [run, ...] }`, newest first. `limit` is 1-200 (default 50).
+## `GET /api/runs?limit=`
+
+Returns `{ "runs": [run, ...] }`, newest first. `limit` is 1-200 (default 50;
+the operator UI requests the 200 most recent runs).
 
 ## `GET /api/runs/:id`
 

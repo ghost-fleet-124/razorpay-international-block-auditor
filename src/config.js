@@ -15,6 +15,7 @@
 
 const path = require('node:path');
 const { projectRoot } = require('./env');
+const { isRailwayEnv } = require('./auth');
 
 /**
  * Default values and clamp ranges for every numeric setting. Exported so the
@@ -118,6 +119,10 @@ function resolveConfigPath(raw, fallback, options = {}) {
  * - `userAgent` is `null` when unset (the session derives one from Chromium).
  * - `dbPath` keeps the literal `:memory:` sentinel (SQLite in-memory database).
  * - `PROXY_URL` is read by validation only and never returned here.
+ * - On Railway (any `RAILWAY_*` variable present) the default bind address is
+ *   `0.0.0.0`, and DB/artifacts default under the mounted volume
+ *   (`RAILWAY_VOLUME_MOUNT_PATH`, fallback `/data`). Explicit `HOST`,
+ *   `DB_PATH` and `ARTIFACTS_DIR` always win.
  *
  * @returns {{
  *   host: string, port: number, dbPath: string, artifactsDir: string,
@@ -131,8 +136,16 @@ function resolveConfigPath(raw, fallback, options = {}) {
  */
 function loadConfig() {
   const env = process.env;
+  const railway = isRailwayEnv(env);
+  const volumeRoot =
+    env.RAILWAY_VOLUME_MOUNT_PATH !== undefined && env.RAILWAY_VOLUME_MOUNT_PATH !== null
+      ? String(env.RAILWAY_VOLUME_MOUNT_PATH).trim()
+      : '';
+  const railwayDataRoot = railway ? volumeRoot || '/data' : null;
+  const defaultDbPath = railwayDataRoot ? path.join(railwayDataRoot, 'audit.sqlite3') : CONFIG_DEFAULTS.dbPath;
+  const defaultArtifactsDir = railwayDataRoot ? path.join(railwayDataRoot, 'artifacts') : CONFIG_DEFAULTS.artifactsDir;
 
-  let host = CONFIG_DEFAULTS.host;
+  let host = railway ? '0.0.0.0' : CONFIG_DEFAULTS.host;
   if (env.HOST !== undefined && env.HOST !== null) {
     const trimmedHost = String(env.HOST).trim();
     if (trimmedHost !== '') host = trimmedHost;
@@ -152,8 +165,8 @@ function loadConfig() {
   return {
     host,
     port: toClampedInt(env.PORT, CONFIG_LIMITS.port),
-    dbPath: resolveConfigPath(env.DB_PATH, CONFIG_DEFAULTS.dbPath, { allowMemory: true }),
-    artifactsDir: resolveConfigPath(env.ARTIFACTS_DIR, CONFIG_DEFAULTS.artifactsDir),
+    dbPath: resolveConfigPath(env.DB_PATH, defaultDbPath, { allowMemory: true }),
+    artifactsDir: resolveConfigPath(env.ARTIFACTS_DIR, defaultArtifactsDir),
     headless: toBool(env.HEADLESS, CONFIG_DEFAULTS.headless),
     concurrency: toClampedInt(env.CONCURRENCY, CONFIG_LIMITS.concurrency),
     navigationTimeoutMs: toClampedInt(env.NAVIGATION_TIMEOUT_MS, CONFIG_LIMITS.navigationTimeoutMs),

@@ -1,0 +1,15 @@
+node_modules
+.git
+.gitignore
+.env
+.env.*
+data
+artifacts
+*.log
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+test
+scripts
+docs
+.DS_Store

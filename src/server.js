@@ -24,6 +24,7 @@ const { validateRunRequest } = require('./validation');
 const { createZip, streamZip } = require('./zip');
 const { RunManager } = require('./worker');
 const { browserAvailable, browserExecutablePath } = require('./session');
+const { resolveAuth, authMiddleware, isRailwayEnv, isTruthy } = require('./auth');
 
 const PUBLIC_DIR = path.join(projectRoot, 'public');
 const INDEX_FILE = path.join(PUBLIC_DIR, 'index.html');
@@ -272,6 +273,7 @@ function csvDownloadName(runId) {
 function createApp(options = {}) {
   const config = options.config || loadConfig();
   const manager = options.manager || new RunManager({ config });
+  const auth = options.auth || resolveAuth(process.env);
   fs.mkdirSync(config.artifactsDir, { recursive: true });
   fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
   db.initDb(config.dbPath);
@@ -285,30 +287,43 @@ function createApp(options = {}) {
   app.disable('x-powered-by');
   app.locals.config = config;
   app.locals.runManager = manager;
-  app.use(express.json({ limit: '8mb' }));
+  app.locals.auth = auth;
 
   // Basic hardening; the UI is same-origin and fully inline.
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
+    if (req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
     if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
     next();
   });
 
+  // HTTP Basic auth for container/Railway deployments. `/api/health` stays
+  // public for platform healthchecks; every other route (UI, API, exports,
+  // artifacts) requires credentials when auth is enabled.
+  app.use(authMiddleware(auth));
+  app.use(express.json({ limit: '8mb' }));
+
   app.get('/api/health', (req, res) => {
-    res.json({
+    const payload = {
       ok: true,
       service: SERVICE_NAME,
       time: nowIso(),
       version: require('../package.json').version,
       browser: {
-        executablePath: browserExecutablePath(),
         available: browserAvailable(),
       },
       activeRuns: manager.activeCount,
-      activeRunIds: manager.activeRunIds(),
-    });
+    };
+    // Keep the public healthcheck minimal when the console is protected.
+    if (!auth.enabled) {
+      payload.browser.executablePath = browserExecutablePath();
+      payload.activeRunIds = manager.activeRunIds();
+    }
+    res.json(payload);
   });
 
   app.post('/api/runs', (req, res) => {
@@ -586,8 +601,9 @@ function createApp(options = {}) {
 
 async function startServer(options = {}) {
   const config = options.config || loadConfig();
-  const app = createApp({ config, manager: options.manager });
+  const app = createApp({ config, manager: options.manager, auth: options.auth });
   const manager = app.locals.runManager;
+  const auth = app.locals.auth;
   const requestedPort = options.port !== undefined ? options.port : config.port;
   const requestedHost = options.host !== undefined ? options.host : config.host;
   const server = await new Promise((resolve, reject) => {
@@ -599,8 +615,8 @@ async function startServer(options = {}) {
   const displayHost =
     requestedHost === '0.0.0.0' || requestedHost === '::' || requestedHost === '' ? '127.0.0.1' : requestedHost;
   const url = `http://${displayHost}:${actualPort}`;
-  server.__auditor = { manager, config };
-  return { server, app, manager, port: actualPort, url, config };
+  server.__auditor = { manager, config, auth };
+  return { server, app, manager, port: actualPort, url, config, auth };
 }
 
 async function stopServer(server) {
@@ -630,10 +646,27 @@ async function stopServer(server) {
 
 if (require.main === module) {
   startServer()
-    .then(({ server, url, config }) => {
-      console.log(`Razorpay International-Block Auditor listening on ${url}`);
+    .then(({ server, url, port, config, auth }) => {
+      console.log(`Razorpay International-Block Auditor listening on ${url} (bind ${config.host}:${port})`);
       console.log(`SQLite database: ${config.dbPath}`);
       console.log(`Audit evidence: ${config.artifactsDir}`);
+      console.log(`Chromium: ${browserAvailable() ? 'available' : 'NOT available'} (${browserExecutablePath() || 'no executable'})`);
+      if (auth.enabled) {
+        console.log(`Basic auth: enabled (user: ${auth.username}).`);
+        if (auth.generated) {
+          console.log(`Generated operator password for this deployment: ${auth.password}`);
+          console.log('Set APP_PASSWORD in the service variables to pin a stable password across restarts.');
+        }
+      } else if (isTruthy(process.env.ALLOW_PUBLIC_ACCESS)) {
+        console.warn('Authentication disabled because ALLOW_PUBLIC_ACCESS=true; protect this URL with your own proxy.');
+      } else {
+        console.log('Authentication: disabled (local mode). Set APP_PASSWORD to enable Basic auth.');
+      }
+      if (isRailwayEnv(process.env) && !process.env.RAILWAY_VOLUME_MOUNT_PATH && !process.env.DB_PATH && !process.env.ARTIFACTS_DIR) {
+        console.warn(
+          'No Railway volume detected: SQLite and evidence under /data are ephemeral and will be lost on redeploy. Attach a volume mounted at /data.'
+        );
+      }
       const shutdown = async (signal) => {
         console.log(`\n${signal} received; shutting down.`);
         try {

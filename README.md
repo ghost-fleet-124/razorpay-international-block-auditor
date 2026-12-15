@@ -117,7 +117,9 @@ npm start                   # http://127.0.0.1:3000
 ```
 
 On POSIX shells the same commands work. `npm start` loads `.env` automatically
-(`node --env-file-if-exists=.env`). The app binds to `127.0.0.1` by default.
+(`node --env-file-if-exists=.env`). Local `npm start` binds to `127.0.0.1`
+without a login; the included Dockerfile/Railway config binds `0.0.0.0` and
+enables Basic auth automatically — see [Deploy to Railway](#17-deploy-to-railway).
 
 > On Windows PowerShell installations that block `npm.ps1` via execution policy,
 > use `npm.cmd install`, `npm.cmd run install:browser`, `npm.cmd start`, and
@@ -653,10 +655,11 @@ itself only when run directly (`require.main === module`).
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `HOST` | `127.0.0.1` | Keep localhost unless an authenticated reverse proxy fronts it. |
+| `HOST` | `127.0.0.1` local; `0.0.0.0` on Railway | Bind address. Dockerfile sets `0.0.0.0`; Railway also auto-switches when any `RAILWAY_*` variable is present. |
 | `PORT` | `3000` | `0` picks an ephemeral port (tests). |
-| `DB_PATH` | `./data/audit.sqlite3` | Resolved against project root; `:memory:` supported. |
-| `ARTIFACTS_DIR` | `./artifacts` | Screenshots, logs, DOM snapshots. |
+| `DB_PATH` | `./data/audit.sqlite3` local; `<volume>/audit.sqlite3` on Railway | Resolved against project root for relative values; `:memory:` supported. Dockerfile sets `/data/audit.sqlite3`. |
+| `ARTIFACTS_DIR` | `./artifacts` local; `<volume>/artifacts` on Railway | Screenshots, logs, DOM snapshots. Dockerfile sets `/data/artifacts`. |
+| `RAILWAY_VOLUME_MOUNT_PATH` | injected by Railway | When present, Railway defaults use this directory; `railway.json` requires the mount at `/data`. |
 | `HEADLESS` | `true` | `false` for a watchable run on a desktop. |
 | `CONCURRENCY` | `2` | Default worker count; per-run override 1–5. |
 | `NAVIGATION_TIMEOUT_MS` | `30000` | Initial `goto`. |
@@ -672,6 +675,10 @@ itself only when run directly (`require.main === module`).
 | `USER_AGENT` | built from Chromium | Override desktop Chrome UA if required. |
 | `MAX_URLS` | `2000` | Per-run target cap. |
 | `SITE_TIMEOUT_MS` | auto (sum of stage timeouts + 15 s; 130 s with defaults) | Hard per-site watchdog. Closes the site context for unresponsive renderers. Override 5–600 s. |
+| `APP_USERNAME` | `operator` | Basic-auth username for container/Railway deployments. |
+| `APP_PASSWORD` | unset | Basic-auth password. If unset on Railway or in the Docker image, a random password is generated and printed once in the startup log. |
+| `ALLOW_PUBLIC_ACCESS` | `false` | `true` explicitly disables auth (only behind your own authenticated proxy). |
+| `REQUIRE_AUTH` | `true` in the Docker image | Container safeguard: generate a password if `APP_PASSWORD` is unset. Ignored when `ALLOW_PUBLIC_ACCESS=true`. |
 
 Proxy schemes: `http`, `https`, `socks4`, `socks5` (bare `host:port` means HTTP).
 Per-site proxies use `url | proxy` or the CSV `proxy` column. Credentials are
@@ -733,9 +740,16 @@ Operational recommendation for the 800-merchant audit:
 
 ## 12. Security and operational notes
 
-* Bind to `127.0.0.1` by default; there is no built-in login. If the console must
-  be exposed, put it behind an authenticated TLS reverse proxy and restrict
-  access to the operator team.
+* Local `npm start` binds `127.0.0.1` and has no login so it is reachable only
+  from the machine. Container/Railway deployments bind `0.0.0.0` and enforce
+  HTTP Basic auth on the UI, API, exports and artifacts; only `GET /api/health`
+  is public (for platform healthchecks) and its response is minimal when auth
+  is enabled. Set `APP_PASSWORD` as a platform secret for a stable password;
+  without it, the container generates a random password and prints it once in
+  the startup log. `ALLOW_PUBLIC_ACCESS=true` disables auth only when you front
+  the app with your own authenticated proxy.
+* Basic auth credentials are compared in constant time. The app has no
+  session/cookie auth, no CORS allowance, and no request-body logging.
 * Card data is accepted only in the run-creation request, held in worker memory,
   and never persisted. The UI clears card fields after a successful start and
   on leaving the New Run view; it uses no localStorage/sessionStorage/cookies
@@ -749,8 +763,8 @@ Operational recommendation for the 800-merchant audit:
   as audit context.
 * Ignored-line output and logs strip proxy/URL credentials. The app never logs
   request bodies.
-* The API has no CORS allowance; JSON POSTs from other origins cannot trigger a
-  run through the browser.
+* JSON POSTs from other origins cannot trigger a run through the browser; the
+  API rejects non-JSON/malformed run bodies and requires auth when enabled.
 
 ---
 
@@ -763,14 +777,18 @@ npm run test:fixture     # mock merchant + checkout fixture behavior
 npm run test:e2e         # real server + real Chromium against the mock fixture
 npm run test:ui          # static/contract checks on public/index.html
 npm run test:hardening   # real-browser card masking + busy-loop watchdog tests
+npm run test:deploy      # Basic auth, public healthcheck, Railway host/volume defaults
 ```
 
-Current suite: **140 tests, all passing** — 109 unit tests, 13 fixture
+Current suite: **147 tests, all passing** — 109 unit tests, 13 fixture
 behaviour tests, 8 static UI/contract tests, 6 real-browser E2E tests
 (including a full 12-target audit, a seven-sub-label Bucket B run, a
 contact-fallback run and an operator-UI flow) and 4 browser-hardening tests
 (inline/bracket/shadow-DOM card masking with page-reported computed styles,
-DOM redaction, and the busy-loop watchdog).
+DOM redaction, and the busy-loop watchdog) and 7 deployment tests (Basic-auth
+resolution and enforcement, public minimal healthcheck, Railway bind/volume
+defaults, generated-password fallback, and an authenticated browser run with
+screenshot loading).
 
 The E2E suite starts the real Express server, the mock merchant/checkout
 fixture, and real headless Chromium; it verifies outcomes across blocked,
@@ -859,6 +877,8 @@ or the internet and never stores card values on disk.
 ```
 package.json                  scripts + express/playwright dependencies
 .env / .env.example           runtime configuration
+Dockerfile / .dockerignore    production image (Node 24 + Chromium + Railway defaults)
+railway.json                  Railway build/deploy config (healthcheck, 1 replica, /data volume)
 README.md                     this document
 docs/API_CONTRACT.md          HTTP/UI contract
 docs/INTERNAL_CONTRACT.md     module-level interfaces
@@ -876,7 +896,8 @@ src/
   urls.js                     CSV/text target + proxy parsing, normalization, dedupe
   validation.js               card/expiry/billing/options validation, run payload
   proxy.js                    proxy parsing/redaction
-  config.js / env.js          .env loading and clamped runtime config
+  config.js / env.js          .env loading, Railway defaults and clamped runtime config
+  auth.js                     Basic-auth resolution, constant-time check, middleware, Railway detection
   zip.js                      STORE ZIP writer (createZip + streaming zip)
 public/index.html             single-file operator UI (inline CSS/JS, no external assets)
 test/                         unit, fixture and E2E suites + mock merchant + zip reader
@@ -889,3 +910,106 @@ The `/api/health` endpoint, the UI, and the E2E tests are the fastest way to
 confirm an installation. For the audit record, the Evidence ZIP plus the
 standalone JSON export are the primary deliverables; CSV is for spreadsheet
 review and screenshots ZIP for evidence packages.
+
+---
+
+## 17. Deploy to Railway
+
+The repository ships a production container and Railway config:
+
+| File | Purpose |
+| --- | --- |
+| `Dockerfile` | Node 24 (built-in `node:sqlite`) + Playwright Chromium + all Chromium OS libraries; runs `node src/server.js` under `tini`; binds `0.0.0.0`; requires auth by default. |
+| `railway.json` | Dockerfile builder, `/api/health` healthcheck, restart-on-failure (5 retries), **1 replica**, and `requiredMountPath: "/data"`. |
+| `.dockerignore` | Keeps local `.env`, `node_modules`, `data/`, `artifacts/`, tests and logs out of the image. |
+
+Railway injects `PORT` and, once a volume is attached, `RAILWAY_VOLUME_MOUNT_PATH`.
+The Docker image sets `HOST=0.0.0.0`, `DB_PATH=/data/audit.sqlite3`,
+`ARTIFACTS_DIR=/data/artifacts`, `HEADLESS=true`, `REQUIRE_AUTH=true` and
+`CONCURRENCY=2`. Explicit platform variables override these.
+
+### One-time setup
+
+1. **Create the service** from this repository (Railway → New Project → Deploy
+   from GitHub → `ghost-fleet-124/razorpay-international-block-auditor`), or run
+   `railway up` from the repo root with the Railway CLI. Railway reads
+   `railway.json` and builds the `Dockerfile`.
+2. **Attach a volume mounted at `/data`.** This is required: `railway.json`
+   declares `requiredMountPath: "/data"`, so a deploy without the volume fails
+   instead of silently losing evidence. Dashboard: service → **Volumes** → add
+   volume with mount path `/data`. CLI: `railway volume add --mount-path /data`.
+3. **Set the operator password** as a service variable (recommended, stable
+   across restarts):
+   ```
+   APP_PASSWORD=<strong-password>
+   # optional:
+   APP_USERNAME=operator
+   CONCURRENCY=2
+   ```
+   If `APP_PASSWORD` is omitted, the container generates a strong random
+   password at boot and prints it once in the deploy logs as
+   `Generated operator password for this deployment: ...`. That password changes
+   on every restart; set `APP_PASSWORD` for production.
+4. **Deploy.** Railway waits for `GET /api/health` (public, returns
+   `{ ok: true }` and browser availability), then routes traffic. Open the
+   Railway URL; the browser shows a native Basic-auth prompt
+   (`operator` / `APP_PASSWORD`).
+5. **Run the audit:** paste the 800 URLs, enter the corporate test card, start
+   the run, download the Evidence ZIP/JSON/CSV, and work the Manual Queue.
+   Evidence and SQLite persist on the `/data` volume across restarts/redeploys.
+
+### Recommended service sizing
+
+* **Memory: 2 GB+** for `CONCURRENCY=2` (Chromium headless + two page contexts +
+  screenshots). On a 1 GB service set `CONCURRENCY=1` and expect roughly double
+  wall time. 4 GB is comfortable for concurrency 3.
+* **CPU:** 2 vCPU recommended; Chromium launch/typing is CPU-light but screenshots
+  and full-page captures benefit from 2.
+* **Volume:** `/data`; attach enough space for SQLite + full-page PNGs + DOM
+  snapshots + logs. Budget ~1–5 MB per site depending on page size; 5–10 GB is a
+  practical starting point for 800 sites.
+* **One replica only.** SQLite, the run worker pool and browser live in one
+  process; `railway.json` sets `numReplicas: 1`. Do not enable horizontal
+  scaling or run two services against the same volume.
+
+### Auth and health behaviour
+
+* All UI, API, export and artifact routes require Basic auth when enabled.
+  `GET /api/health` is intentionally public so Railway can healthcheck it; with
+  auth enabled its response omits `executablePath` and `activeRunIds`.
+  HSTS is sent when Railway's `X-Forwarded-Proto: https` is present.
+* API clients: `curl -u operator:$APP_PASSWORD https://<service>.up.railway.app/api/runs`.
+  Browsers send the cached Basic credentials automatically for `fetch`, `<img>`,
+  screenshot links and ZIP downloads after the initial prompt.
+* `ALLOW_PUBLIC_ACCESS=true` disables auth. Use it only when an authenticated
+  proxy or Railway private networking fronts the console.
+* Local `npm start` remains open on `127.0.0.1` (no password); the Docker image
+  sets `REQUIRE_AUTH=true`, and any `RAILWAY_*` variable also triggers auth.
+
+### Graceful shutdown and restarts
+
+Railway sends `SIGTERM`; `tini` forwards it to Node, and `stopServer()` closes the
+HTTP listener, browser and SQLite handle. A restart or redeploy during a run
+marks the run `interrupted`; on next boot, unfinished sites become
+`ERROR/MANUAL_REQUIRED` in the Manual Queue. Re-run the remainder as a new batch.
+This is why `/data` must be a persistent volume.
+
+### Local Docker verification
+
+```powershell
+docker build -t rzp-audit .
+docker run --rm -p 3000:3000 `
+  -e APP_PASSWORD=local-test `
+  -v rzp-audit-data:/data `
+  rzp-audit
+# open http://127.0.0.1:3000 — Basic auth: operator / local-test
+```
+
+`docker build` downloads Chromium and its OS libraries; expect a large image and
+a multi-minute first build. The Dockerfile does not contain a `VOLUME`
+instruction (Railway rejects it); `/data` is created so a plain `docker run`
+without a mount still starts, while Railway requires the mounted volume.
+
+Reference: [Railway Dockerfiles](https://docs.railway.com/guides/dockerfiles),
+[Railway volumes](https://docs.railway.com/volumes),
+[Config as Code](https://docs.railway.com/reference/config-as-code).
