@@ -360,6 +360,28 @@ hit, `networkTruncated: true` and `networkLimit: 500` appear in the session log
 and `outcome.networkTruncated`. **Request bodies are never recorded**, so card
 data cannot enter the network log.
 
+**Fast terminal signal (Standard Checkout):** when Razorpay Standard Checkout
+returns its payment-creation decision from
+`POST /v1/standard_checkout/payments/create/ajax`, the capture loop stops as
+soon as that JSON response arrives instead of waiting for the full capture
+window or a visible page message. The structured gateway error — `reason`,
+`description`, `source`, `code`, `step` — is stored in the session log as
+`gatewaySignal`, with `capture.earlyTerminal: true`. Observed business/risk
+reasons include:
+
+* `international_transaction_not_allowed` (`source: business`) — the exact
+  "International cards are not supported..." response; classified Bucket A.
+* `payment_risk_check_failed` (`source: internal`) — a risk decline, not an
+  international block; classified from its actual response text and never
+  treated as proof that international cards are accepted.
+* other reasons — classified from the exact description or sent to the manual
+  queue.
+
+This is response observation only: the card is still entered inside Razorpay's
+hosted checkout. Captured session/risk tokens are never replayed, and request
+bodies still never enter the network log. If the response is a redirect/auth
+step (HTTP 200), capture continues through 3DS/OTP and the payment-status page.
+
 ### State 7 — CLASSIFY
 
 Bucket A patterns are tested first; if none match, Bucket B precedence is:
@@ -776,16 +798,17 @@ npm run test:unit        # classify, URLs, validation, ZIP, DB, config, hardenin
 npm run test:fixture     # mock merchant + checkout fixture behavior
 npm run test:e2e         # real server + real Chromium against the mock fixture
 npm run test:ui          # static/contract checks on public/index.html
-npm run test:hardening   # real-browser card masking + busy-loop watchdog tests
+npm run test:hardening   # real-browser card masking, busy-loop watchdog + early gateway-signal classification
 npm run test:deploy      # Basic auth, public healthcheck, Railway host/volume defaults
 ```
 
-Current suite: **147 tests, all passing** — 109 unit tests, 13 fixture
+Current suite: **149 tests, all passing** — 110 unit tests, 13 fixture
 behaviour tests, 8 static UI/contract tests, 6 real-browser E2E tests
 (including a full 12-target audit, a seven-sub-label Bucket B run, a
-contact-fallback run and an operator-UI flow) and 4 browser-hardening tests
+contact-fallback run and an operator-UI flow), 5 browser-hardening tests
 (inline/bracket/shadow-DOM card masking with page-reported computed styles,
-DOM redaction, and the busy-loop watchdog) and 7 deployment tests (Basic-auth
+DOM redaction, the busy-loop watchdog, and early terminal classification from a
+Razorpay `payments/create/ajax` international-block response) and 7 deployment tests (Basic-auth
 resolution and enforcement, public minimal healthcheck, Railway bind/volume
 defaults, generated-password fallback, and an authenticated browser run with
 screenshot loading).
@@ -799,8 +822,8 @@ scan (text/bytes; rendered screenshots are separately protected by pre-capture
 masking). Unit suites cover classification, URL/CSV/proxy parsing, validation,
 ZIP integrity, SQLite runs/results/manual/recovery, configuration, and
 regression coverage for page-copy Bucket A scoring, PAN/name/expiry/CVV
-redaction, malformed-proxy redaction, manual pagination and the light run-row
-query. The
+redaction, malformed-proxy redaction, manual pagination, Razorpay gateway
+signal classification and the light run-row query. The
 operator-UI E2E test drives the form, live table, filters, exports, manual queue
 and history with no console errors.
 

@@ -12,7 +12,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { selectPrimaryCandidate, selectTerminalCandidate, redactSensitiveText } = require('../src/capture');
+const {
+  selectPrimaryCandidate,
+  selectTerminalCandidate,
+  redactSensitiveText,
+  extractRazorpayGatewaySignal,
+} = require('../src/capture');
 const { parseTargets } = require('../src/urls');
 const db = require('../src/db');
 
@@ -120,6 +125,62 @@ test('malformed proxy credentials are removed from ignored-line reports', () => 
       assert.equal(serialized.includes(secret), false, `${line} -> ${serialized}`);
     }
   }
+});
+
+test('Razorpay create/ajax gateway signals distinguish international blocks, risk declines and generic errors', () => {
+  const url = 'https://api.razorpay.com/v1/standard_checkout/payments/create/ajax?key_id=rzp_live_test';
+  const signal = (error, status = 400) =>
+    extractRazorpayGatewaySignal(JSON.stringify({ error }), 'application/json', url, 'POST', status);
+
+  const international = signal({
+    code: 'BAD_REQUEST_ERROR',
+    description: 'International cards are not supported. Please contact our support team for help',
+    step: 'payment_initiation',
+    reason: 'international_transaction_not_allowed',
+    source: 'business',
+  });
+  assert.ok(international);
+  assert.equal(international.kind, 'international_blocked');
+  assert.equal(international.reason, 'international_transaction_not_allowed');
+  assert.equal(international.source, 'business');
+  assert.equal(international.status, 400);
+
+  const risk = signal({
+    code: 'BAD_REQUEST_ERROR',
+    description: "Your payment didn't go through as it was declined due to potential risk. Try another payment method.",
+    step: 'payment_initiation',
+    reason: 'payment_risk_check_failed',
+    source: 'internal',
+  });
+  assert.ok(risk);
+  assert.equal(risk.kind, 'risk_declined');
+  assert.equal(risk.reason, 'payment_risk_check_failed');
+
+  const generic = signal({ code: 'BAD_REQUEST_ERROR', description: 'Something went wrong', reason: 'some_other_error' });
+  assert.equal(generic.kind, 'gateway_error');
+
+  // A successful create/ajax response is a redirect/auth step, not terminal.
+  assert.equal(
+    extractRazorpayGatewaySignal(
+      JSON.stringify({ payment_id: 'pay_test', redirect: true, request: { url: '/pg_router/v1/payments/pay_test/authenticate' } }),
+      'application/json',
+      url,
+      'POST',
+      200
+    ),
+    null
+  );
+  // Other Razorpay endpoints are not treated as this signal.
+  assert.equal(
+    extractRazorpayGatewaySignal(
+      JSON.stringify({ error: { reason: 'international_transaction_not_allowed', description: 'International cards are not supported' } }),
+      'application/json',
+      'https://api.razorpay.com/v2/standard_checkout/preferences',
+      'POST',
+      400
+    ),
+    null
+  );
 });
 
 test('manual queue offset pages cover all items and the light run query omits audit blobs', () => {

@@ -935,6 +935,72 @@ function extractNetworkCandidates(body, contentType, url, method) {
 }
 
 /**
+ * Detect a structured Razorpay Standard Checkout terminal error from the
+ * `payments/create/ajax` response. The hosted checkout returns the gateway's
+ * final business/risk decision as JSON here before any 3DS redirect:
+ *
+ *   { "error": { "code", "description", "step", "reason", "source", ... } }
+ *
+ * Recognising this lets the capture loop stop immediately instead of waiting
+ * for the full capture window. The card is still entered in Razorpay's hosted
+ * checkout; this function only reads the response the gateway already sent.
+ *
+ * @param {string} body Response body.
+ * @param {string} contentType Response content-type.
+ * @param {string} url Response URL.
+ * @param {string} method Request method.
+ * @param {number} status HTTP status.
+ * @returns {{kind: string, reason: string|null, description: string|null, source: string|null, code: string|null, step: string|null, status: number|null, endpoint: string}|null}
+ */
+function extractRazorpayGatewaySignal(body, contentType, url, method, status) {
+  let pathname = '';
+  try {
+    pathname = new URL(String(url)).pathname;
+  } catch {
+    return null;
+  }
+  if (!/\/v1\/standard_checkout\/payments\/create\/ajax\/?$/i.test(pathname)) return null;
+  let parsed = null;
+  if (/json/i.test(contentType || '') || /^\s*\{/.test(body || '')) {
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const error = parsed.error;
+  if (!error || typeof error !== 'object' || Array.isArray(error)) return null;
+  const text = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+  const reason = text(error.reason, 120);
+  const description = text(error.description, 700);
+  if (!reason && !description) return null;
+  const reasonLc = reason.toLowerCase();
+  const desc = description.toLowerCase();
+  let kind = 'gateway_error';
+  if (
+    reasonLc === 'international_transaction_not_allowed' ||
+    (/\binternational\s+(?:cards?|transactions?|payments?)\b/.test(desc) &&
+      /\b(?:not\s+(?:allowed|supported|accepted)|blocked|unsupported|declined|disabled)\b/.test(desc))
+  ) {
+    kind = 'international_blocked';
+  } else if (reasonLc === 'payment_risk_check_failed' || /\bpotentially\s+risky\b|\brisk(?:\s+check|\s+decline)?\b/.test(desc)) {
+    kind = 'risk_declined';
+  }
+  const numericStatus = Number(status);
+  return {
+    kind,
+    reason: reason || null,
+    description: description || null,
+    source: text(error.source, 80) || null,
+    code: text(error.code, 80) || null,
+    step: text(error.step, 80) || null,
+    status: Number.isFinite(numericStatus) && numericStatus > 0 ? numericStatus : null,
+    endpoint: 'standard_checkout/payments/create/ajax',
+  };
+}
+
+/**
  * Captures every request to Razorpay hosts (and the local offline mock host),
  * response status, content type, response body snippet, and extracts error
  * descriptions as secondary candidates. Request bodies are intentionally never
@@ -952,6 +1018,8 @@ class NetworkRecorder {
     this.attached = false;
     this.maxEntries = 500;
     this.truncated = false;
+    this.earlyTerminal = null;
+    this.gatewaySignal = null;
   }
 
   attach() {
@@ -1094,6 +1162,25 @@ class NetworkRecorder {
             at: new Date().toISOString(),
             extra: candidate.extra || {},
           });
+        }
+        const signal = extractRazorpayGatewaySignal(sanitized, contentType, url, entry.method, status);
+        if (signal) {
+          const signalText = signal.description || signal.reason;
+          if (signalText) {
+            this.collector.add({
+              text: signalText,
+              origin: 'network',
+              source: `network:${entry.method} ${entry.url}`,
+              container: false,
+              modal: false,
+              blockKind: 'network',
+              at: new Date().toISOString(),
+              extra: { networkField: 'gatewaySignal', gatewayReason: signal.reason, gatewayKind: signal.kind },
+            });
+          }
+          this.gatewaySignal = signal;
+          this.earlyTerminal = signal;
+          this.log.gatewaySignal = signal;
         }
       })();
       this.pending.add(task);
@@ -1396,6 +1483,13 @@ async function captureResponse({ getPages, collector, recorder, config, log }) {
       otp = detectedOtp;
       break;
     }
+    // The Razorpay Standard Checkout terminal error (international block /
+    // risk decline) arrives as JSON from payments/create/ajax. Stop immediately
+    // instead of waiting for a visible response or the full capture window.
+    if (recorder && recorder.earlyTerminal) {
+      terminalReached = true;
+      break;
+    }
     await collectVisibleCandidates(pages, collector);
     addUrlCandidates(pages, collector);
     const terminal = selectTerminalCandidate(collector.all());
@@ -1475,6 +1569,8 @@ async function captureResponse({ getPages, collector, recorder, config, log }) {
       terminalReached,
       inProgressOnly,
       otpDetected: result.otpDetected,
+      earlyTerminal: Boolean(recorder && recorder.earlyTerminal),
+      gatewaySignal: recorder && recorder.gatewaySignal ? recorder.gatewaySignal.kind : null,
       otpEvidence: result.otpEvidence,
       otpFrameUrl: result.otpFrameUrl,
       primary: result.primary
@@ -1508,6 +1604,7 @@ module.exports = {
   isInProgressOnly,
   isRazorpayNetworkUrl,
   extractNetworkCandidates,
+  extractRazorpayGatewaySignal,
   selectPrimaryCandidate,
   selectTerminalCandidate,
   redactSensitiveText,

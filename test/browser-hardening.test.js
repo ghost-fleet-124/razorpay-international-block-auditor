@@ -104,6 +104,7 @@ function pageHtml(variant) {
     );
   }
   const inputs = inputsMarkup(variant);
+  const isGateway = variant === 'gateway';
   const shadowScript =
     variant === 'shadow'
       ? `<script>
@@ -128,7 +129,7 @@ function pageHtml(variant) {
   ${variant === 'bracket' ? inputs : ''}
   <div class="razorpay-container" id="razorpay-checkout">
     <h2>Pay with card</h2>
-    ${variant === 'inline' ? inputs : ''}
+    ${variant === 'inline' || isGateway ? inputs : ''}
     ${variant === 'shadow' ? '<div id="host"></div>' : ''}
     <button type="button" id="pay-btn">Pay Now</button>
     <div id="otp-box" hidden>
@@ -139,7 +140,11 @@ function pageHtml(variant) {
   </div>
   <script>
     document.getElementById('pay-btn').addEventListener('click', function () {
-      setTimeout(function () { document.getElementById('otp-box').hidden = false; }, 100);
+      ${
+        isGateway
+          ? "fetch('/mock-razorpay/v1/standard_checkout/payments/create/ajax', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'method=card&order_id=order_test' }).catch(function () {});"
+          : "setTimeout(function () { document.getElementById('otp-box').hidden = false; }, 100);"
+      }
     });
   </script>
   ${REPORT_SCRIPT}
@@ -168,13 +173,31 @@ test.before(async () => {
       res.end();
       return;
     }
+    if (req.method === 'POST' && req.url.startsWith('/mock-razorpay/v1/standard_checkout/payments/create/ajax')) {
+      await readBody(req);
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          error: {
+            code: 'BAD_REQUEST_ERROR',
+            description: 'International cards are not supported. Please contact our support team for help',
+            step: 'payment_initiation',
+            reason: 'international_transaction_not_allowed',
+            source: 'business',
+          },
+        })
+      );
+      return;
+    }
     const variant = req.url.includes('/busy')
       ? 'busy'
       : req.url.includes('/shadow')
         ? 'shadow'
         : req.url.includes('/bracket')
           ? 'bracket'
-          : 'inline';
+          : req.url.includes('/gateway')
+            ? 'gateway'
+            : 'inline';
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(pageHtml(variant));
   });
@@ -254,6 +277,37 @@ for (const variant of ['inline', 'bracket', 'shadow']) {
     }
   });
 }
+
+test('Razorpay create/ajax international-block response is classified immediately without waiting for the capture timeout', { timeout: 45000 }, async () => {
+  const previousTimeout = process.env.CAPTURE_TIMEOUT_MS;
+  process.env.CAPTURE_TIMEOUT_MS = '15000';
+  let dir;
+  let outcome;
+  let elapsed;
+  try {
+    const started = Date.now();
+    ({ dir, outcome } = await runVariant('gateway'));
+    elapsed = Date.now() - started;
+  } finally {
+    if (previousTimeout === undefined) delete process.env.CAPTURE_TIMEOUT_MS;
+    else process.env.CAPTURE_TIMEOUT_MS = previousTimeout;
+  }
+  assert.equal(outcome.bucket, 'A');
+  assert.equal(outcome.subLabel, 'INTERNATIONAL_BLOCKED');
+  assert.match(outcome.rawResponse, /International cards are not supported/);
+  // Without the early terminal signal this run would consume the 15 s capture window.
+  assert.ok(elapsed < 9000, `expected early classification, took ${elapsed} ms`);
+  assert.ok(outcome.logPath, 'session log should be written');
+  const log = JSON.parse(await fsp.readFile(path.join(dir, 'artifacts', outcome.logPath), 'utf8'));
+  assert.equal(log.capture.earlyTerminal, true);
+  assert.equal(log.capture.terminalReached, true);
+  assert.equal(log.capture.timedOut, false);
+  assert.equal(log.capture.gatewaySignal, 'international_blocked');
+  assert.equal(log.gatewaySignal.kind, 'international_blocked');
+  assert.equal(log.gatewaySignal.reason, 'international_transaction_not_allowed');
+  assert.equal(log.gatewaySignal.source, 'business');
+  assert.equal(log.gatewaySignal.status, 400);
+});
 
 test('busy-loop renderer is bounded by the per-site watchdog and recorded as ERROR/TIMEOUT', { timeout: 45000 }, async () => {
   const previous = process.env.SITE_TIMEOUT_MS;
