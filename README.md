@@ -362,7 +362,7 @@ data cannot enter the network log.
 
 **Fast terminal signal (Standard Checkout):** when Razorpay Standard Checkout
 returns its payment-creation decision from
-`POST /v1/standard_checkout/payments/create/ajax`, the capture loop stops as
+`POST /vN/standard_checkout/payments/create/ajax` (all API versions), the capture loop stops as
 soon as that JSON response arrives instead of waiting for the full capture
 window or a visible page message. The structured gateway error — `reason`,
 `description`, `source`, `code`, `step` — is stored in the session log as

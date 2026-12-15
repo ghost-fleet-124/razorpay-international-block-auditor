@@ -145,6 +145,17 @@ test('Razorpay create/ajax gateway signals distinguish international blocks, ris
   assert.equal(international.source, 'business');
   assert.equal(international.status, 400);
 
+  // Versioned standard-checkout paths are handled the same way.
+  const v2Signal = extractRazorpayGatewaySignal(
+    JSON.stringify({ error: { code: 'BAD_REQUEST_ERROR', description: 'International cards are not supported', reason: 'international_transaction_not_allowed', source: 'business' } }),
+    'application/json',
+    'https://api.razorpay.com/v2/standard_checkout/payments/create/ajax?key_id=rzp_test',
+    'POST',
+    400
+  );
+  assert.ok(v2Signal);
+  assert.equal(v2Signal.kind, 'international_blocked');
+
   const risk = signal({
     code: 'BAD_REQUEST_ERROR',
     description: "Your payment didn't go through as it was declined due to potential risk. Try another payment method.",

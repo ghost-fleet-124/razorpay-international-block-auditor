@@ -959,7 +959,9 @@ function extractRazorpayGatewaySignal(body, contentType, url, method, status) {
   } catch {
     return null;
   }
-  if (!/\/v1\/standard_checkout\/payments\/create\/ajax\/?$/i.test(pathname)) return null;
+  // The standard-checkout create endpoint is versioned per merchant/session
+  // (/v1/, /v2/, ...); recognise the stable suffix rather than one version.
+  if (!/\/standard_checkout\/payments\/create\/ajax\/?$/i.test(pathname)) return null;
   let parsed = null;
   if (/json/i.test(contentType || '') || /^\s*\{/.test(body || '')) {
     try {
