@@ -1,0 +1,288 @@
+'use strict';
+
+/**
+ * Real-browser regression tests for the security/robustness hardening:
+ *  - card fields are CSS-masked before screenshots in inline, bracket-named and
+ *    open-shadow-root checkouts (verified via a MutationObserver report from
+ *    the page, not just by assuming the masking code ran);
+ *  - DOM snapshots do not contain the card data;
+ *  - a busy-loop renderer is bounded by the per-site watchdog.
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fsp = require('node:fs/promises');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+
+process.env.HEADLESS = 'true';
+process.env.CAPTURE_TIMEOUT_MS = '2500';
+process.env.RESPONSE_SETTLE_MS = '300';
+process.env.POLL_INTERVAL_MS = '100';
+process.env.RAZORPAY_WAIT_TIMEOUT_MS = '3000';
+process.env.CARD_FIELD_TIMEOUT_MS = '4000';
+process.env.NAVIGATION_TIMEOUT_MS = '10000';
+process.env.ENTRY_NETWORKIDLE_TIMEOUT_MS = '1000';
+process.env.TYPE_MIN_DELAY_MS = '5';
+process.env.TYPE_MAX_DELAY_MS = '12';
+
+const { loadConfig } = require('../src/config');
+const { SessionManager } = require('../src/session');
+const { runStateMachine } = require('../src/stateMachine');
+const { normalizeCard, normalizeBilling } = require('../src/validation');
+
+const CARD = {
+  number: '4111 1111 1111 1111',
+  expiry: '12/29',
+  cvv: '7391',
+  name: 'Ops Test Card',
+};
+
+const NORMALIZED_CARD = normalizeCard(CARD);
+if (!NORMALIZED_CARD.ok) throw new Error('Test card failed validation: ' + JSON.stringify(NORMALIZED_CARD.errors));
+const BILLING = normalizeBilling({}, NORMALIZED_CARD.card.name).billing;
+
+let server;
+let baseUrl;
+let sessionManager;
+let reports = [];
+
+const REPORT_SCRIPT = String.raw`
+<script>
+window.__attachObservers = function (root) {
+  var inputs = root.querySelectorAll('input');
+  inputs.forEach(function (el) {
+    if (el.getAttribute('name') === 'otp') return;
+    var sent = false;
+    var report = function () {
+      if (sent) return;
+      if (el.getAttribute('data-rzp-masked') !== '1') return;
+      sent = true;
+      var cs = window.getComputedStyle(el);
+      var ts = cs.webkitTextSecurity || cs.getPropertyValue('-webkit-text-security') || cs.getPropertyValue('text-security');
+      fetch('/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: el.getAttribute('name') || '', textSecurity: String(ts || ''), masked: true }),
+      }).catch(function () {});
+    };
+    new MutationObserver(report).observe(el, { attributes: true, attributeFilter: ['style', 'data-rzp-masked'] });
+    report();
+  });
+};
+window.__attachObservers(document);
+</script>
+`;
+
+function inputsMarkup(variant) {
+  if (variant === 'bracket') {
+    return (
+      '<div class="fields">' +
+      '<label for="n">Card Number</label><input id="n" name="card[number]" placeholder="Card Number">' +
+      '<label for="e">Expiry</label><input id="e" name="card[expiry]" placeholder="MM/YY">' +
+      '<label for="c">CVV</label><input id="c" name="card[cvv]" placeholder="CVV">' +
+      '<label for="m">Name</label><input id="m" name="card[name]" placeholder="Name">' +
+      '</div>'
+    );
+  }
+  return (
+    '<div class="fields">' +
+    '<input name="card.number" placeholder="Card Number" autocomplete="cc-number">' +
+    '<input name="card.expiry" placeholder="MM/YY" autocomplete="cc-exp">' +
+    '<input name="card.cvv" placeholder="CVV" autocomplete="cc-csc">' +
+    '<input name="card.name" placeholder="Name on Card" autocomplete="cc-name">' +
+    '</div>'
+  );
+}
+
+function pageHtml(variant) {
+  if (variant === 'busy') {
+    return (
+      '<!doctype html><html><body><h1>Busy merchant</h1>' +
+      '<script>setTimeout(function () { while (true) {} }, 300);</script></body></html>'
+    );
+  }
+  const inputs = inputsMarkup(variant);
+  const shadowScript =
+    variant === 'shadow'
+      ? `<script>
+(function () {
+  var host = document.getElementById('host');
+  var root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = '<style>input{display:block;margin:6px;padding:6px;font-size:14px}</style>' + ${JSON.stringify(inputs)};
+  window.__attachObservers(root);
+})();
+</script>`
+      : '';
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Hardening Checkout</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 24px; }
+  .razorpay-container { border: 1px solid #999; padding: 16px; width: 420px; }
+  input { display: block; margin: 6px 0 10px; padding: 6px; font-size: 14px; }
+  button { padding: 8px 14px; font-size: 14px; }
+</style></head>
+<body>
+  <h1>Payment</h1>
+  ${variant === 'bracket' ? inputs : ''}
+  <div class="razorpay-container" id="razorpay-checkout">
+    <h2>Pay with card</h2>
+    ${variant === 'inline' ? inputs : ''}
+    ${variant === 'shadow' ? '<div id="host"></div>' : ''}
+    <button type="button" id="pay-btn">Pay Now</button>
+    <div id="otp-box" hidden>
+      <p>Enter OTP sent to your mobile number</p>
+      <input name="otp" autocomplete="one-time-code" placeholder="Enter OTP">
+      <button type="button">Verify</button>
+    </div>
+  </div>
+  <script>
+    document.getElementById('pay-btn').addEventListener('click', function () {
+      setTimeout(function () { document.getElementById('otp-box').hidden = false; }, 100);
+    });
+  </script>
+  ${REPORT_SCRIPT}
+  ${shadowScript}
+</body></html>`;
+}
+
+async function readBody(req) {
+  return new Promise((resolve) => {
+    let data = '';
+    req.on('data', (chunk) => { data += chunk; });
+    req.on('end', () => resolve(data));
+  });
+}
+
+test.before(async () => {
+  server = http.createServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === '/report') {
+      try {
+        const body = await readBody(req);
+        reports.push(JSON.parse(body));
+      } catch {
+        /* ignore malformed test report */
+      }
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    const variant = req.url.includes('/busy')
+      ? 'busy'
+      : req.url.includes('/shadow')
+        ? 'shadow'
+        : req.url.includes('/bracket')
+          ? 'bracket'
+          : 'inline';
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(pageHtml(variant));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  sessionManager = new SessionManager({ config: loadConfig() });
+});
+
+test.after(async () => {
+  try {
+    await sessionManager.stop();
+  } catch {
+    /* ignore */
+  }
+  await new Promise((resolve) => {
+    try {
+      server.close(resolve);
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    } catch {
+      resolve();
+    }
+  });
+});
+
+async function runVariant(variant) {
+  reports = [];
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), `rzp-browser-hardening-${variant}-`));
+  const outcome = await runStateMachine({
+    runId: 800,
+    site: { id: 1, url: `${baseUrl}/${variant}`, domain: '127.0.0.1', proxy: null },
+    card: NORMALIZED_CARD.card,
+    billing: BILLING,
+    config: loadConfig(),
+    sessionManager,
+    artifactsRoot: path.join(dir, 'artifacts'),
+  });
+  // Let the observer's fetch('/report') requests settle before reading reports.
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  return { dir, outcome };
+}
+
+for (const variant of ['inline', 'bracket', 'shadow']) {
+  test(`${variant} checkout masks all four card fields before screenshot and DOM capture`, { timeout: 45000 }, async () => {
+    const { dir, outcome } = await runVariant(variant);
+    const expectedNames =
+      variant === 'bracket'
+        ? ['card[number]', 'card[expiry]', 'card[cvv]', 'card[name]']
+        : ['card.number', 'card.expiry', 'card.cvv', 'card.name'];
+
+    assert.equal(outcome.bucket, 'ERROR');
+    assert.equal(outcome.subLabel, 'OTP_REQUIRED');
+    assert.ok(outcome.screenshotPath, 'screenshot should be captured');
+    assert.ok(outcome.domSnapshotPath, 'DOM snapshot should be captured');
+    assert.ok(outcome.logPath, 'session log should be captured');
+
+    // The page itself reported the computed text-security style for each field
+    // after our masking pass. This is direct evidence that values render as dots.
+    for (const name of expectedNames) {
+      const report = reports.find((entry) => entry && entry.name === name);
+      assert.ok(report, `missing masking report for ${name}; got ${JSON.stringify(reports)}`);
+      assert.equal(report.masked, true);
+      assert.equal(String(report.textSecurity).toLowerCase(), 'disc', `${name} must use text-security: disc`);
+    }
+
+    const log = JSON.parse(await fsp.readFile(path.join(dir, 'artifacts', outcome.logPath), 'utf8'));
+    assert.equal(log.artifacts.masking.ok, true);
+    assert.equal(log.artifacts.masking.evidenceFailures, 0);
+    assert.equal(log.cardFields.length, 4);
+    assert.ok(log.cardFields.every((field) => field.verified === true));
+
+    const screenshot = await fsp.readFile(path.join(dir, 'artifacts', outcome.screenshotPath));
+    assert.ok(screenshot.length > 1000, 'screenshot should be a real image');
+
+    const dom = await fsp.readFile(path.join(dir, 'artifacts', outcome.domSnapshotPath), 'utf8');
+    for (const sensitive of ['4111111111111111', '4111 1111 1111 1111', CARD.name, CARD.expiry, CARD.cvv, 'value="7391"']) {
+      assert.equal(dom.includes(sensitive), false, `DOM snapshot must not contain ${JSON.stringify(sensitive)}`);
+    }
+  });
+}
+
+test('busy-loop renderer is bounded by the per-site watchdog and recorded as ERROR/TIMEOUT', { timeout: 45000 }, async () => {
+  const previous = process.env.SITE_TIMEOUT_MS;
+  process.env.SITE_TIMEOUT_MS = '5000';
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'rzp-browser-watchdog-'));
+  const started = Date.now();
+  let outcome;
+  try {
+    outcome = await runStateMachine({
+      runId: 801,
+      site: { id: 1, url: `${baseUrl}/busy`, domain: '127.0.0.1', proxy: null },
+      card: NORMALIZED_CARD.card,
+      billing: BILLING,
+      config: loadConfig(),
+      sessionManager,
+      artifactsRoot: path.join(dir, 'artifacts'),
+    });
+  } finally {
+    if (previous === undefined) delete process.env.SITE_TIMEOUT_MS;
+    else process.env.SITE_TIMEOUT_MS = previous;
+  }
+  const elapsed = Date.now() - started;
+  assert.equal(outcome.bucket, 'ERROR');
+  assert.equal(outcome.subLabel, 'TIMEOUT');
+  assert.match(outcome.rawResponse, /Hard timeout|TIMEOUT/);
+  assert.ok(elapsed >= 4500, `watchdog fired too early (${elapsed} ms)`);
+  assert.ok(elapsed < 20000, `watchdog did not bound the busy-loop site (${elapsed} ms)`);
+  assert.ok(outcome.logPath, 'session log should still be written');
+  const log = JSON.parse(await fsp.readFile(path.join(dir, 'artifacts', outcome.logPath), 'utf8'));
+  assert.ok(log.hardTimeout, 'session log should record the hard timeout');
+  assert.equal(log.outcome.subLabel, 'TIMEOUT');
+});
