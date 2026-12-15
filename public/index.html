@@ -5815,6 +5815,46 @@ function textOf(value) {
   return String(value);
 }
 
+/*
+ * Razorpay Standard Checkout terminal errors are stored as the exact gateway
+ * JSON body (e.g. {"error":{"code":"BAD_REQUEST_ERROR","description":"...",
+ * "reason":"payment_risk_check_failed","source":"internal"}}). The UI shows the
+ * exact description/reason in the response cell and the full JSON in the
+ * details dialog and Manual Queue.
+ */
+function parseGatewayErrorResponse(raw) {
+  const text = textOf(raw).trim();
+  if (!text || text.charAt(0) !== '{') return null;
+  try {
+    const parsed = JSON.parse(text);
+    const error = parsed && typeof parsed === 'object' ? parsed.error : null;
+    if (!error || typeof error !== 'object' || Array.isArray(error)) return null;
+    if (!textOf(error.description).trim() && !textOf(error.reason).trim()) return null;
+    return error;
+  } catch {
+    return null;
+  }
+}
+
+function formatGatewayResponse(raw, mode) {
+  const text = textOf(raw).trim();
+  const error = parseGatewayErrorResponse(text);
+  if (!error) return text;
+  if (mode === 'summary') {
+    const lines = [];
+    const description = textOf(error.description).trim();
+    const reason = textOf(error.reason).trim();
+    if (description) lines.push(description);
+    if (reason) lines.push('reason: ' + reason);
+    return lines.join('\n') || text;
+  }
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+}
+
 /**
  * Create an element safely. Dynamic text goes through textContent / text
  * nodes; attributes are set with setAttribute and never parsed as HTML.
@@ -7738,7 +7778,7 @@ function buildResultRow(row, index, openDetail) {
       rawStatus === 'RUNNING' ? 'Capturing response…' : 'Waiting for capture…'
     ));
   } else {
-    const display = raw || errText || 'No response captured';
+    const display = raw ? formatGatewayResponse(raw, 'summary') : (errText || 'No response captured');
     const titleText = display.length > 700 ? display.slice(0, 700) + '…' : display;
     const textClass = 'response-text' + (raw ? '' : errText ? ' response-error-text' : '');
     responseCell.appendChild(h('button', {
@@ -7796,6 +7836,9 @@ function openResultDetail(row, run, context) {
   const domain = textOf(safeRow.domain).trim() || domainOf(urlRaw) || 'Unknown merchant';
   const pending = isRowPending(safeRow);
   const raw = textOf(safeRow.rawResponse).trim();
+  const gatewayError = parseGatewayErrorResponse(raw);
+  const rawDisplay = formatGatewayResponse(raw, 'full');
+  const rawLabel = gatewayError ? 'Gateway response (exact)' : 'Raw response';
   const errText = textOf(safeRow.error).trim();
   const statusMeta = rowStatusMeta(safeRow);
   const subRaw = textOf(safeRow.subLabel).trim();
@@ -7874,9 +7917,9 @@ function openResultDetail(row, run, context) {
     ),
     badges,
     h('section', { class: 'detail-block' },
-      h('h3', { class: 'detail-label' }, icon('file-text', 'icon-xs'), 'Raw response'),
+      h('h3', { class: 'detail-label' }, icon('file-text', 'icon-xs'), rawLabel),
       raw
-        ? h('pre', { class: 'detail-pre', text: raw })
+        ? h('pre', { class: 'detail-pre', text: rawDisplay })
         : h('p', { class: 'detail-empty', text: pending ? 'The capture is still in progress. Refresh the run in a moment.' : 'No response text was captured for this site.' })
     ),
     errText
@@ -9199,8 +9242,8 @@ function buildManualCard(item) {
     reasonRow,
     h('div', { class: 'manual-response' },
       h('p', { class: 'manual-field-label' }, 'Captured response'),
-      rawResponse
-        ? h('pre', { class: 'response-pre', text: rawResponse })
+  rawResponse
+  ? h('pre', { class: 'response-pre', text: formatGatewayResponse(rawResponse, 'full') })
         : h('p', { class: 'response-empty' }, 'No response text was captured.')
     ),
     shots.length ? h('div', { class: 'manual-shots' }, shots) : null,

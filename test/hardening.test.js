@@ -245,4 +245,8 @@ test('operator UI wires manual-queue pagination and the 200-run history window',
   assert.match(html, /\/api\/manual\?limit='\s*\+\s*MANUAL_PAGE_SIZE\s*\+\s*'&offset='/);
   assert.match(html, /\/api\/runs\?limit=200/);
   assert.equal(html.includes('/api/runs?limit=50'), false);
+  assert.match(html, /function parseGatewayErrorResponse\(/);
+  assert.match(html, /function formatGatewayResponse\(/);
+  assert.match(html, /Gateway response \(exact\)/);
+  assert.match(html, /formatGatewayResponse\(raw, 'summary'\)/);
 });

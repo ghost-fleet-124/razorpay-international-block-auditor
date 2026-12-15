@@ -190,6 +190,20 @@ Row shape:
 `logUrl` are null when that artifact was not produced. `manual` is true when the
 row belongs in the manual queue.
 
+For structured Razorpay Standard Checkout terminal errors returned by
+`POST /v1/standard_checkout/payments/create/ajax`, `rawResponse` is the exact
+gateway JSON body, for example:
+
+```json
+{"error":{"code":"BAD_REQUEST_ERROR","description":"Your payment didn't go through as it was declined due to potential risk. Try another payment method.","step":"payment_initiation","reason":"payment_risk_check_failed","source":"internal"}}
+```
+
+The session log additionally records the parsed signal as `gatewaySignal`
+(`kind`, `reason`, `description`, `source`, `code`, `step`, `status`) and
+`capture.earlyTerminal: true`. The UI response cell shows the exact description
+and `reason`; the details dialog and Manual Queue show the full pretty-printed
+JSON under "Gateway response (exact)".
+
 ## `GET /api/runs/:id/export.csv`
 
 Downloads UTF-8 CSV (with BOM) containing one row per result. Columns:

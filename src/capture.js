@@ -997,6 +997,7 @@ function extractRazorpayGatewaySignal(body, contentType, url, method, status) {
     step: text(error.step, 80) || null,
     status: Number.isFinite(numericStatus) && numericStatus > 0 ? numericStatus : null,
     endpoint: 'standard_checkout/payments/create/ajax',
+    rawJson: String(body || '').trim().slice(0, 12000),
   };
 }
 
@@ -1553,6 +1554,7 @@ async function captureResponse({ getPages, collector, recorder, config, log }) {
     primary: primaryInfo ? primaryInfo.candidate : null,
     primaryReason: primaryInfo ? primaryInfo.reason : null,
     primarySource: primaryInfo ? primaryInfo.candidate.origin : null,
+    gatewayRawResponse: recorder && recorder.gatewaySignal ? recorder.gatewaySignal.rawJson : null,
     candidates: items,
     pages: pagesInfo,
     finalUrl: pagesInfo.length ? pagesInfo[0].url : null,

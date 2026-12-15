@@ -1050,7 +1050,11 @@ async function executeFlow(ctx) {
   // STATE 7 — CLASSIFY
   const raw = capture.primary.text;
   const classification = classifyResponse(raw);
-  const storedRaw = redactSensitiveText(raw, card);
+  // Structured Standard Checkout errors (payments/create/ajax) are stored as
+  // the exact gateway JSON body so the UI can show the precise reason and
+  // description; classification still uses the extracted description text.
+  const evidenceRaw = capture.gatewayRawResponse || raw;
+  const storedRaw = redactSensitiveText(evidenceRaw, card);
   log.classification = {
     bucket: classification.bucket,
     subLabel: classification.subLabel,

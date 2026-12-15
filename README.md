@@ -526,8 +526,12 @@ Session logs and screenshots remain on disk for the evidence ZIP.
   `innerHTML`), and accepts only `http(s)` merchant links and same-origin
   artifact paths.
 * Raw responses are verbatim visible text except for the card-data redactions
-  above. A redacted raw response can therefore read `[REDACTED_PAN]` instead of
-  an echoed card number.
+  above. Structured Razorpay Standard Checkout terminal errors
+  (`payments/create/ajax`) are stored as the **exact gateway JSON body**, e.g.
+  `{"error":{"code":"BAD_REQUEST_ERROR","description":"...","reason":"payment_risk_check_failed","source":"internal"}}`.
+  The UI shows the exact description and `reason` in the response cell and the
+  full pretty-printed JSON in the details dialog and Manual Queue. A redacted
+  raw response can read `[REDACTED_PAN]` instead of an echoed card number.
 * CSV export prefixes cells that begin with `=`, `+`, `-`, `@`, tab or CR with a
   single quote to block spreadsheet formula injection. JSON and session logs
   retain verbatim text; the CSV is deliberately defused.
@@ -802,13 +806,14 @@ npm run test:hardening   # real-browser card masking, busy-loop watchdog + early
 npm run test:deploy      # Basic auth, public healthcheck, Railway host/volume defaults
 ```
 
-Current suite: **149 tests, all passing** — 110 unit tests, 13 fixture
+Current suite: **150 tests, all passing** — 110 unit tests, 13 fixture
 behaviour tests, 8 static UI/contract tests, 6 real-browser E2E tests
 (including a full 12-target audit, a seven-sub-label Bucket B run, a
-contact-fallback run and an operator-UI flow), 5 browser-hardening tests
+contact-fallback run and an operator-UI flow), 6 browser-hardening tests
 (inline/bracket/shadow-DOM card masking with page-reported computed styles,
 DOM redaction, the busy-loop watchdog, and early terminal classification from a
-Razorpay `payments/create/ajax` international-block response) and 7 deployment tests (Basic-auth
+Razorpay `payments/create/ajax` international-block and risk-decline responses,
+each stored and displayed as the exact gateway JSON) and 7 deployment tests (Basic-auth
 resolution and enforcement, public minimal healthcheck, Railway bind/volume
 defaults, generated-password fallback, and an authenticated browser run with
 screenshot loading).
@@ -891,7 +896,9 @@ or the internet and never stores card values on disk.
   tunnel was not exercised in the offline test suite.
 * Raw responses are the longest visible response block, so they can include
   adjacent UI labels (for example "Close"). That is deliberate verbatim
-  evidence; classification uses the full block.
+  evidence; classification uses the full block. Structured Razorpay
+  `payments/create/ajax` errors are the exception: they are stored as the exact
+  gateway JSON body and the UI displays the exact description/reason.
 
 ---
 

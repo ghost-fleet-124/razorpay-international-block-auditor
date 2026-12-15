@@ -105,6 +105,7 @@ function pageHtml(variant) {
   }
   const inputs = inputsMarkup(variant);
   const isGateway = variant === 'gateway';
+  const isRisk = variant === 'risk';
   const shadowScript =
     variant === 'shadow'
       ? `<script>
@@ -129,7 +130,7 @@ function pageHtml(variant) {
   ${variant === 'bracket' ? inputs : ''}
   <div class="razorpay-container" id="razorpay-checkout">
     <h2>Pay with card</h2>
-    ${variant === 'inline' || isGateway ? inputs : ''}
+    ${variant === 'inline' || isGateway || isRisk ? inputs : ''}
     ${variant === 'shadow' ? '<div id="host"></div>' : ''}
     <button type="button" id="pay-btn">Pay Now</button>
     <div id="otp-box" hidden>
@@ -141,8 +142,8 @@ function pageHtml(variant) {
   <script>
     document.getElementById('pay-btn').addEventListener('click', function () {
       ${
-        isGateway
-          ? "fetch('/mock-razorpay/v1/standard_checkout/payments/create/ajax', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'method=card&order_id=order_test' }).catch(function () {});"
+        isGateway || isRisk
+          ? `fetch('/mock-razorpay/v1/standard_checkout/payments/create/ajax?scenario=${isRisk ? 'risk' : 'international'}', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'method=card&order_id=order_test' }).catch(function () {});`
           : "setTimeout(function () { document.getElementById('otp-box').hidden = false; }, 100);"
       }
     });
@@ -176,15 +177,24 @@ test.before(async () => {
     if (req.method === 'POST' && req.url.startsWith('/mock-razorpay/v1/standard_checkout/payments/create/ajax')) {
       await readBody(req);
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      const risk = req.url.includes('scenario=risk');
       res.end(
         JSON.stringify({
-          error: {
-            code: 'BAD_REQUEST_ERROR',
-            description: 'International cards are not supported. Please contact our support team for help',
-            step: 'payment_initiation',
-            reason: 'international_transaction_not_allowed',
-            source: 'business',
-          },
+          error: risk
+            ? {
+                code: 'BAD_REQUEST_ERROR',
+                description: "Your payment didn't go through as it was declined due to potential risk. Try another payment method.",
+                step: 'payment_initiation',
+                reason: 'payment_risk_check_failed',
+                source: 'internal',
+              }
+            : {
+                code: 'BAD_REQUEST_ERROR',
+                description: 'International cards are not supported. Please contact our support team for help',
+                step: 'payment_initiation',
+                reason: 'international_transaction_not_allowed',
+                source: 'business',
+              },
         })
       );
       return;
@@ -197,6 +207,8 @@ test.before(async () => {
           ? 'bracket'
           : req.url.includes('/gateway')
             ? 'gateway'
+            : req.url.includes('/risk')
+              ? 'risk'
             : 'inline';
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(pageHtml(variant));
@@ -294,7 +306,15 @@ test('Razorpay create/ajax international-block response is classified immediatel
   }
   assert.equal(outcome.bucket, 'A');
   assert.equal(outcome.subLabel, 'INTERNATIONAL_BLOCKED');
-  assert.match(outcome.rawResponse, /International cards are not supported/);
+  const internationalPayload = JSON.parse(outcome.rawResponse);
+  assert.equal(internationalPayload.error.code, 'BAD_REQUEST_ERROR');
+  assert.equal(internationalPayload.error.step, 'payment_initiation');
+  assert.equal(
+    internationalPayload.error.description,
+    'International cards are not supported. Please contact our support team for help'
+  );
+  assert.equal(internationalPayload.error.reason, 'international_transaction_not_allowed');
+  assert.equal(internationalPayload.error.source, 'business');
   // Without the early terminal signal this run would consume the 15 s capture window.
   assert.ok(elapsed < 9000, `expected early classification, took ${elapsed} ms`);
   assert.ok(outcome.logPath, 'session log should be written');
@@ -307,6 +327,48 @@ test('Razorpay create/ajax international-block response is classified immediatel
   assert.equal(log.gatewaySignal.reason, 'international_transaction_not_allowed');
   assert.equal(log.gatewaySignal.source, 'business');
   assert.equal(log.gatewaySignal.status, 400);
+  assert.equal(log.classification.rawResponse, outcome.rawResponse);
+});
+
+test('Razorpay create/ajax risk decline is stored as the exact JSON reason, not an international block', { timeout: 45000 }, async () => {
+  const previousTimeout = process.env.CAPTURE_TIMEOUT_MS;
+  process.env.CAPTURE_TIMEOUT_MS = '15000';
+  let dir;
+  let outcome;
+  let elapsed;
+  try {
+    const started = Date.now();
+    ({ dir, outcome } = await runVariant('risk'));
+    elapsed = Date.now() - started;
+  } finally {
+    if (previousTimeout === undefined) delete process.env.CAPTURE_TIMEOUT_MS;
+    else process.env.CAPTURE_TIMEOUT_MS = previousTimeout;
+  }
+  // A risk decline is a terminal non-A response; it must never be reported as
+  // an international block or as proof that international cards are accepted.
+  assert.equal(outcome.bucket, 'B');
+  assert.equal(outcome.subLabel, 'DECLINED');
+  const payload = JSON.parse(outcome.rawResponse);
+  assert.equal(payload.error.code, 'BAD_REQUEST_ERROR');
+  assert.equal(payload.error.step, 'payment_initiation');
+  assert.equal(
+    payload.error.description,
+    "Your payment didn't go through as it was declined due to potential risk. Try another payment method."
+  );
+  assert.equal(payload.error.reason, 'payment_risk_check_failed');
+  assert.equal(payload.error.source, 'internal');
+  assert.ok(elapsed < 9000, `expected early classification, took ${elapsed} ms`);
+  assert.ok(outcome.logPath, 'session log should be written');
+  const log = JSON.parse(await fsp.readFile(path.join(dir, 'artifacts', outcome.logPath), 'utf8'));
+  assert.equal(log.capture.earlyTerminal, true);
+  assert.equal(log.capture.terminalReached, true);
+  assert.equal(log.capture.timedOut, false);
+  assert.equal(log.capture.gatewaySignal, 'risk_declined');
+  assert.equal(log.gatewaySignal.kind, 'risk_declined');
+  assert.equal(log.gatewaySignal.reason, 'payment_risk_check_failed');
+  assert.equal(log.gatewaySignal.source, 'internal');
+  assert.equal(log.classification.rawResponse, outcome.rawResponse);
+  assert.equal(log.classification.bucket, 'B');
 });
 
 test('busy-loop renderer is bounded by the per-site watchdog and recorded as ERROR/TIMEOUT', { timeout: 45000 }, async () => {
