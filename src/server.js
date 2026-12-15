@@ -662,7 +662,7 @@ if (require.main === module) {
       } else {
         console.log('Authentication: disabled (local mode). Set APP_PASSWORD to enable Basic auth.');
       }
-      if (isRailwayEnv(process.env) && !process.env.RAILWAY_VOLUME_MOUNT_PATH && !process.env.DB_PATH && !process.env.ARTIFACTS_DIR) {
+      if (isRailwayEnv(process.env) && !process.env.RAILWAY_VOLUME_MOUNT_PATH) {
         console.warn(
           'No Railway volume detected: SQLite and evidence under /data are ephemeral and will be lost on redeploy. Attach a volume mounted at /data.'
         );

@@ -771,7 +771,7 @@ Operational recommendation for the 800-merchant audit:
 ## 13. Testing and verification
 
 ```powershell
-npm test                 # everything: unit + fixture + UI + E2E (sequential)
+npm test                 # everything: unit + fixture + UI + E2E + hardening + deploy (sequential)
 npm run test:unit        # classify, URLs, validation, ZIP, DB, config, hardening
 npm run test:fixture     # mock merchant + checkout fixture behavior
 npm run test:e2e         # real server + real Chromium against the mock fixture
